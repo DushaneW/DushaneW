@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="804" height="182" viewBox="0 0 804 182" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="16">
+<rect x="0.5" y="0.5" width="803" height="181" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="28" y="44"><tspan fill="#1a7f37">$</tspan><tspan fill="#24292f"> xxd dushanew.bin | head -4</tspan></text>
+<text x="28" y="70" xml:space="preserve"><tspan fill="#8c959f">00000000</tspan><tspan fill="#24292f">  7f 45 4c 46 02 01 01 00  00 00 00 00 00 00 00 00  </tspan><tspan fill="#8c959f">|</tspan><tspan fill="#24292f">.ELF............</tspan><tspan fill="#8c959f">|</tspan></text>
+<text x="28" y="96" xml:space="preserve"><tspan fill="#8c959f">00000010</tspan><tspan fill="#0969da">  44 75 73 68 61 6e 65 57  20 20 4c 6f 6e 64 6f 6e  </tspan><tspan fill="#8c959f">|</tspan><tspan fill="#8250df" font-weight="bold">DushaneW  London</tspan><tspan fill="#8c959f">|</tspan></text>
+<text x="28" y="122" xml:space="preserve"><tspan fill="#8c959f">00000020</tspan><tspan fill="#24292f">  43 2b 2b 20 2f 20 52 75  73 74 20 2f 20 47 6f 20  </tspan><tspan fill="#8c959f">|</tspan><tspan fill="#24292f">C++ / Rust / Go </tspan><tspan fill="#8c959f">|</tspan></text>
+<text x="28" y="148" xml:space="preserve"><tspan fill="#8c959f">00000030</tspan><tspan fill="#24292f">  72 65 61 64 2d 6f 6e 6c  79 20 74 6f 6f 6c 73 2e  </tspan><tspan fill="#8c959f">|</tspan><tspan fill="#24292f">read-only tools.</tspan><tspan fill="#8c959f">|</tspan></text>
+<text x="28" y="174" fill="#1a7f37">$</text>
+<rect x="47.2" y="160" width="9.6" height="18" fill="#24292f"><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.5;0.5;1" dur="1.1s" repeatCount="indefinite"/></rect>
+</svg>

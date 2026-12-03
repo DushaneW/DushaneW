@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/header-dark.svg">
+  <img src="assets/header-light.svg" alt="xxd-style dump: ELF magic, then DushaneW, London, C++ / Rust / Go, read-only tools" width="100%">
+</picture>
+
 I write tools that read formats byte by byte and say exactly what they found:
 executable headers, SQLite pages, file locks on network shares, HAR captures.
 Mostly C++, Rust and Go, some Python. London.
@@ -19,6 +24,8 @@ or runs them, and reports header and table contents with their file offsets.
 - Structural diff of two binaries, a small rule language, JSON and HTML reports.
 - Every read is bounds-checked; the parsers are fuzzed with libFuzzer under
   ASan and UBSan and cross-checked against `pefile`, `dnfile` and `pyelftools`.
+
+Currently working on the 0.8.0 release.
 
 ```
 binweaver-cli inspect app.exe --json

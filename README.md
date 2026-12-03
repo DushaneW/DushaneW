@@ -3,7 +3,6 @@
   <img src="assets/header-light.svg" alt="xxd-style dump: ELF magic, then DushaneW, London, C++ / Rust / Go, read-only tools" width="100%">
 </picture>
 
-I write tools that read formats byte by byte and say exactly what they found.
 Mostly C++, Rust and Go, some Python. 
 
 <p align="center">

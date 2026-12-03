@@ -6,7 +6,7 @@
 Mostly C++, Rust and Go, some Python. 
 
 <p align="center">
-  <img src="assets/readme-cat.gif" alt="A cat made of dots batting a ball" width="720">
+  <img src="assets/readme-cat.gif" alt="A cat made of dots, blinking and looking around" width="720">
 </p>
 
 ## BinWeaver
@@ -14,7 +14,7 @@ Mostly C++, Rust and Go, some Python.
 [BinWeaver](https://github.com/DushaneW/BinWeaver) inspects PE and ELF binaries
 without loading or running them: a C++20 library with no dependencies, a CLI and
 a Qt 6 workbench. Fuzzed with libFuzzer and cross-checked against `pefile`,
-`dnfile` and `pyelftools`. Currently working on the 0.8.0 release.
+`dnfile` and `pyelftools`. Latest release: [0.8.0](https://github.com/DushaneW/BinWeaver/releases/tag/v0.8.0).
 
 ```
 binweaver-cli inspect app.exe --json

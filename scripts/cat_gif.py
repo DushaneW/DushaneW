@@ -1,10 +1,10 @@
-"""Render assets/readme-cat.gif: a dot-matrix cat playing with a ball.
+"""Render assets/readme-cat.gif: a dot-matrix cat sitting and looking around.
 
 Each body part is a smooth outline that gets sampled once into a halftone
-cloud of dots and short dashes. Dot size follows a fake light: bright along the
-upper-left rim, darker deep inside the shape and on the shadow side. Every
-frame moves the clouds with their part's transform, so the head, ears, paw,
-tail and ball really move instead of the whole image sliding.
+cloud of dots and short dashes. Mark size follows a fake light: bright along
+the upper-left rim, darker deep inside a shape and on the shadow side. Every
+frame moves the clouds with their part's transform, so the head tilts, an ear
+twitches, the eyes blink and look around, the tail sways and the body breathes.
 
     python scripts/cat_gif.py [output.gif]
 
@@ -19,15 +19,16 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 W, H = 900, 400
-FRAMES = 36
+CX = 450             # the cat is symmetric around this x
+GROUND = 370
+FRAMES = 40
 FPS = 12
-GROUND = 360
 PITCH = 4            # grid pitch of the dot matrix
-SEED = 11
+SEED = 5
 
-BLACK, GRAY, WHITE = 0, 1, 2
-PALETTE = [0, 0, 0, 96, 96, 96, 255, 255, 255]
-LIGHT = (-0.55, -0.85)   # light comes from the upper left
+BLACK, GRAY, WHITE, GREEN, DEEP_GREEN = 0, 1, 2, 3, 4
+PALETTE = [0, 0, 0, 96, 96, 96, 255, 255, 255, 140, 230, 110, 40, 140, 60]
+LIGHT = (-0.45, -0.75)   # light comes from the upper left
 
 
 # --- geometry ---------------------------------------------------------------
@@ -53,13 +54,18 @@ def spline(points, closed=True, steps=10):
     return out
 
 
+def mirror(pts):
+    return [(2 * CX - x, y) for x, y in pts]
+
+
+def symmetric(left_half):
+    """Closed outline from its left half, listed top to bottom on the axis."""
+    return left_half + mirror(left_half[-2:0:-1])
+
+
 def ellipse(cx, cy, rx, ry, n=40):
     return [(cx + rx * math.cos(a), cy + ry * math.sin(a))
             for a in (2 * math.pi * i / n for i in range(n))]
-
-
-def lerp(a, b, f):
-    return a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f
 
 
 def transform(pts, pivot, angle, offset=(0.0, 0.0)):
@@ -69,18 +75,6 @@ def transform(pts, pivot, angle, offset=(0.0, 0.0)):
     ox, oy = offset
     return [(px + (x - px) * c - (y - py) * s + ox,
              py + (x - px) * s + (y - py) * c + oy) for x, y in pts]
-
-
-def smooth(a):
-    return a * a * (3 - 2 * a)
-
-
-def keyed(t, keys):
-    """Ease between (time, value) keys that start at 0 and end at 1."""
-    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
-        if t0 <= t <= t1:
-            return v0 + (v1 - v0) * smooth((t - t0) / (t1 - t0))
-    return keys[-1][1]
 
 
 def bump(t, center, width):
@@ -102,7 +96,7 @@ def depth_map(mask, levels=14):
 
 
 def kind_for(b, r):
-    """Brightness to a mark: long white dash down to a single gray pixel.
+    """Brightness to a mark, from a long white dash down to a gray pixel.
     r is a fixed per-point random number, so marks do not flicker."""
     if b > 0.8:
         return "dash" if r < 0.55 else "dot"
@@ -119,11 +113,11 @@ class Part:
     """A filled outline turned into halftone marks.
 
     shapes: (polygon, density) pairs drawn in order; density 0 cuts a hole and
-    values below 1 thin the marks out. pattern(x, y) scales brightness (stripes).
+    values below 1 thin the marks out. pattern(x, y) scales brightness.
     lines: (points, kind) strokes added on top, such as fur contours.
     """
 
-    def __init__(self, shapes, rng, pattern=None, glow=1.0, lines=()):
+    def __init__(self, shapes, rng, pattern=None, glow=1.0, lines=(), outline=True):
         self.shapes = shapes
         xs = [x for poly, _ in shapes for x, _ in poly]
         ys = [y for poly, _ in shapes for _, y in poly]
@@ -151,22 +145,42 @@ class Part:
                     continue
                 dep = depth.getpixel((mx, my))
                 nx, ny = (x - cx) / hw, (y - cy) / hh
-                side = max(0.0, min(1.0, 0.5 + 0.6 * (nx * LIGHT[0] + ny * LIGHT[1])))
+                side = max(0.0, min(1.0, 0.55 + 0.45 * (nx * LIGHT[0] + ny * LIGHT[1])))
                 rim = math.exp(-(dep - 1) / 2.2)
                 b = 0.2 + 0.52 * side + glow * 0.5 * rim * (0.35 + 0.65 * side)
                 if pattern:
                     b *= pattern(x, y)
                 b += rng.uniform(-0.07, 0.07)
                 if dep <= 1:
-                    kind = "dot" if side > 0.35 else "pix"
+                    continue  # the outline pass below draws the edge
                 else:
                     kind = kind_for(b, rng.random())
                 if kind:
                     self.points.append((x, y, kind))
 
+        # A continuous rim keeps the silhouette readable on the shadow side too.
+        if outline:
+            for x, y in self.edge(mask, x0, y0):
+                lit = 0.55 + 0.45 * ((x - cx) / hw * LIGHT[0] + (y - cy) / hh * LIGHT[1])
+                self.points.append((x, y, "dot" if lit > 0.35 else "pix"))
+
         for line, kind in lines:
             for x, y in line[::2]:
                 self.points.append((x, y, kind))
+
+    @staticmethod
+    def edge(mask, x0, y0, step=3):
+        """Points along the inside of the mask's border, about `step` apart."""
+        solid = mask.point(lambda v: 255 if v else 0)
+        border = ImageChops.subtract(solid, solid.filter(ImageFilter.MinFilter(3)))
+        taken = set()
+        out = []
+        for y in range(border.height):
+            for x in range(border.width):
+                if border.getpixel((x, y)) and (x // step, y // step) not in taken:
+                    taken.add((x // step, y // step))
+                    out.append((x + x0, y + y0))
+        return out
 
     def polys(self):
         return [poly for poly, dens in self.shapes if dens > 0]
@@ -174,6 +188,12 @@ class Part:
 
 def stamp(d, x, y, kind):
     x, y = int(round(x)), int(round(y))
+    if kind == "green":
+        d.point((x, y), fill=GREEN)
+        return
+    if kind == "deep":
+        d.point((x, y), fill=DEEP_GREEN)
+        return
     if kind == "dot":
         d.rectangle((x, y, x + 1, y + 1), fill=WHITE)
     elif kind == "dash":
@@ -207,197 +227,225 @@ def draw_part(d, part, *steps, warp=None):
 rng = random.Random(SEED)
 
 
-def tabby(x, y):
-    """Soft stripes across the back and haunch, fading out towards the chest."""
-    band = 0.5 + 0.5 * math.sin((x * 0.55 - y * 0.85) / 7.5)
-    fade = max(0.0, min(1.0, (470 - x) / 120)) * max(0.0, min(1.0, (330 - y) / 90))
-    return 1 - 0.38 * band * fade
+def body_fur(x, y):
+    """A bright bib down the chest and soft tabby stripes on the flanks."""
+    bib = math.exp(-((x - CX) / 38) ** 2 - ((y - 250) / 45) ** 2)
+    side = min(1.0, max(0.0, (abs(x - CX) - 45) / 50))
+    stripe = 0.5 + 0.5 * math.sin(y / 6.5 + abs(x - CX) * 0.06)
+    return (1 + 0.35 * bib) * (1 - 0.35 * stripe * side)
 
 
-BODY_OUTLINE = spline([
-    (300, 360), (262, 352), (246, 322), (250, 284), (268, 252), (292, 224),
-    (322, 198), (356, 176), (392, 162), (432, 166), (462, 186), (480, 214),
-    (490, 248), (492, 284), (494, 322), (498, 344), (512, 352), (510, 360),
+def head_fur(x, y):
+    """Lighter muzzle and chin, a few stripes on the forehead."""
+    muzzle = math.exp(-((x - CX) / 34) ** 2 - ((y - 195) / 22) ** 2)
+    brow = math.exp(-((x - CX) / 40) ** 2 - ((y - 105) / 20) ** 2)
+    stripe = 0.5 + 0.5 * math.cos((x - CX) / 5)
+    return (1 + 0.3 * muzzle) * (1 - 0.3 * stripe * brow)
+
+
+BODY_OUTLINE = symmetric([
+    (450, 192), (408, 200), (382, 226), (368, 262), (354, 298), (336, 328),
+    (322, 352), (330, 368), (380, 371), (450, 371),
 ])
-THIGH = spline([(268, 262), (300, 246), (340, 258), (372, 292), (392, 336), (398, 356)],
-               closed=False)
-CHEST_FUR = spline([(470, 212), (474, 236), (470, 258), (476, 280)], closed=False)
-BODY = Part([(BODY_OUTLINE, 1), (ellipse(414, 352, 34, 8), 1)], rng, pattern=tabby,
-            lines=[(THIGH, "dot"), (CHEST_FUR, "gdash")])
+LEG_EDGES = [spline([(418, 236), (412, 290), (414, 336), (402, 362)], closed=False),
+             spline([(482, 236), (488, 290), (486, 336), (498, 362)], closed=False)]
+HAUNCH = spline([(352, 300), (380, 318), (398, 346), (396, 368)], closed=False)
+BODY = Part([
+    (BODY_OUTLINE, 1),
+    (ellipse(362, 336, 46, 34), 1), (ellipse(538, 336, 46, 34), 1),
+    (ellipse(424, 364, 26, 9), 1), (ellipse(476, 364, 26, 9), 1),
+    ([(415, 358), (417, 358), (417, 372), (415, 372)], 0),
+    ([(428, 358), (430, 358), (430, 372), (428, 372)], 0),
+    ([(470, 358), (472, 358), (472, 372), (470, 372)], 0),
+    ([(483, 358), (485, 358), (485, 372), (483, 372)], 0),
+], rng, pattern=body_fur,
+    lines=[(LEG_EDGES[0], "gdash"), (LEG_EDGES[1], "gdash"),
+           (spline([(450, 272), (450, 362)], closed=False), "dim"),
+           (HAUNCH, "dot"), (mirror(HAUNCH), "pix")])
 
-# Strike leg in local coordinates: shoulder at the origin, leg along +y.
-# Built at full reach and squashed along y for shorter poses.
-LEG_MAX = 136
-LEG = Part([
-    (spline([(-16, -6), (-12, 40), (-10, 90), (-11, LEG_MAX - 10), (12, LEG_MAX - 10),
-             (11, 90), (13, 40), (16, -6), (0, -14)]), 1),
-    (ellipse(4, LEG_MAX - 2, 17, 10), 1),
-    (ellipse(-4, LEG_MAX + 5, 1.6, 3.2), 0),
-    (ellipse(5, LEG_MAX + 6, 1.6, 3.2), 0),
-    (ellipse(13, LEG_MAX + 4, 1.6, 3.2), 0),
-], rng, glow=1.2)
-SHOULDER = (462, 248)
-
-HEAD_PIVOT = (440, 196)
-HEAD_OUTLINE = spline([
-    (418, 160), (424, 128), (446, 108), (480, 100), (516, 108), (538, 126),
-    (550, 146), (559, 160), (556, 172), (542, 184), (518, 194), (488, 198),
-    (456, 194), (432, 184),
+NECK = (450, 214)
+HEAD_OUTLINE = symmetric([
+    (450, 80), (414, 84), (384, 98), (366, 120), (358, 146), (356, 160),
+    (346, 172), (356, 180), (348, 192), (366, 204), (392, 216), (420, 224), (450, 226),
 ])
-NEAR_EYE = spline([(476, 140), (486, 131), (500, 130), (508, 138), (498, 146), (484, 146)])
-FAR_EYE = spline([(526, 138), (533, 132), (542, 134), (544, 140), (536, 145), (528, 144)])
-NOSE = [(x, y) for y in range(155, 163, 2) for x in range(549 + (y - 155) // 2, 559 - (y - 155), 2)]
-MOUTH = spline([(554, 166), (552, 174), (544, 178)], closed=False, steps=6)
-BROW = spline([(470, 112), (482, 120), (494, 114), (506, 121), (518, 114)],
-              closed=False, steps=6)
-HEAD = Part([(HEAD_OUTLINE, 1), (NEAR_EYE, 0), (FAR_EYE, 0)], rng,
-            lines=[(MOUTH, "gdash"), (BROW, "gdash"), (NOSE + NOSE, "dot")])
-EYES = [(NEAR_EYE, (492, 138), 1.0), (FAR_EYE, (535, 139), 0.75)]
+NOSE = spline([(440, 180), (450, 178), (460, 180), (453, 189), (447, 189)], steps=6)
+MOUTH = [spline([(450, 189), (450, 195), (445, 201), (437, 200)], closed=False, steps=12),
+         spline([(450, 195), (455, 201), (463, 200)], closed=False, steps=12)]
+BROW = [p for x in (434, 450, 466) for p in spline([(x, 92), (x + (x - CX) * 0.15, 112)],
+                                                   closed=False, steps=6)]
+HEAD = Part([(HEAD_OUTLINE, 1)], rng, pattern=head_fur, glow=1.1,
+            lines=[(BROW, "gdash")])
+
+LEFT_EYE = spline([(392, 151), (399, 138), (413, 132), (428, 137), (434, 149),
+                   (426, 160), (411, 164), (398, 160)])
+EYES = [(LEFT_EYE, (413, 148)), (mirror(LEFT_EYE), (487, 148))]
 
 
-def ear(base0, base1, tip, inner):
-    outline = spline([base0, ((base0[0] + tip[0]) / 2 - 3, (base0[1] + tip[1]) / 2),
-                      tip, ((base1[0] + tip[0]) / 2 + 3, (base1[1] + tip[1]) / 2), base1],
-                     steps=6)
-    hollow = [lerp(base0, base1, 0.25), lerp(base0, base1, 0.8), lerp(base1, tip, inner)]
-    tuft = [lerp(lerp(base0, base1, 0.5), tip, f) for f in (0.15, 0.3, 0.45)]
-    return Part([(outline, 1), (hollow, 0.3)], rng, glow=1.3, lines=[(tuft, "gdash")])
+def ear(base0, base1, tip):
+    mid0 = ((base0[0] + tip[0]) / 2 - 4, (base0[1] + tip[1]) / 2)
+    mid1 = ((base1[0] + tip[0]) / 2 + 4, (base1[1] + tip[1]) / 2)
+    outline = spline([base0, mid0, tip, mid1, base1], steps=6)
+    inner = [(base0[0] + (base1[0] - base0[0]) * 0.25, base0[1] + (base1[1] - base0[1]) * 0.25 - 2),
+             (base0[0] + (base1[0] - base0[0]) * 0.8, base0[1] + (base1[1] - base0[1]) * 0.8 - 2),
+             (tip[0] + (base1[0] - tip[0]) * 0.3, tip[1] + (base1[1] - tip[1]) * 0.3)]
+    tuft = spline([((base0[0] + base1[0]) / 2, (base0[1] + base1[1]) / 2 - 4),
+                   ((base0[0] + base1[0] + tip[0]) / 3, (base0[1] + base1[1] + tip[1]) / 3)],
+                  closed=False, steps=5)
+    pivot = ((base0[0] + base1[0]) / 2, (base0[1] + base1[1]) / 2)
+    return Part([(outline, 1), (inner, 0.3)], rng, glow=1.3, lines=[(tuft, "gdash")]), pivot
 
 
-EAR_FAR = ear((424, 132), (458, 108), (430, 62), 0.65)
-EAR_FAR_PIVOT = (441, 120)
-EAR_NEAR = ear((486, 102), (526, 116), (522, 52), 0.62)
-EAR_NEAR_PIVOT = (506, 109)
+EAR_L, EAR_L_PIVOT = ear((370, 122), (430, 88), (364, 36))
+EAR_R, EAR_R_PIVOT = ear(*mirror([(430, 88), (370, 122), (364, 36)]))
 
 WHISKERS = []
-for (x0, y0), (x1, y1) in [((548, 170), (626, 156)), ((550, 175), (632, 178)),
-                           ((546, 180), (620, 198)), ((438, 176), (392, 166)),
-                           ((440, 182), (396, 188))]:
-    n = int(math.dist((x0, y0), (x1, y1)) / 5)
-    for i in range(2, n + 1):
-        f = i / n
-        WHISKERS.append((x0 + (x1 - x0) * f, y0 + (y1 - y0) * f + 3 * f * f,
-                         "gdash" if f > 0.4 else "pix"))
+for (x0, y0), (x1, y1) in [((418, 186), (338, 172)), ((418, 191), (334, 192)),
+                           ((420, 196), (342, 212))]:
+    for a, b in (((x0, y0), (x1, y1)), ((2 * CX - x0, y0), (2 * CX - x1, y1))):
+        n = int(math.dist(a, b) / 5)
+        for i in range(2, n + 1):
+            f = i / n
+            WHISKERS.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f + 4 * f * f,
+                             "gdash" if f > 0.45 else "pix"))
 
-BALL_R = 20
-BALL_REST = 625
-BALL_DOTS = []
-for gy in range(-BALL_R, BALL_R + 1, 3):
-    for gx in range(-BALL_R, BALL_R + 1, 3):
-        x = gx + (gy // 3) % 2 * 1.5
-        if x * x + gy * gy <= BALL_R * BALL_R:
-            BALL_DOTS.append((x, gy, rng.random()))
+TAIL = []          # (position along the tail, offset across it, random)
+for i in range(150):
+    s = i / 149
+    for o in range(-18, 19, 3):
+        TAIL.append((s, o + rng.uniform(-0.6, 0.6), rng.random()))
+# scalloped tufts along both edges instead of a smooth tube
+TAIL_FUZZ = [2.6 * abs(math.sin(i * 0.55)) + rng.uniform(-0.8, 0.8) for i in range(150)]
+TAIL_HAIRS = [(row, side, rng.uniform(3, 8), rng.uniform(0.2, 0.9))
+              for row in range(2, 150, 3) for side in (-1, 1) if rng.random() < 0.8]
 
 FLOOR = []
-for x in range(90, 860, 6):
-    fade = 1 - abs(x - 470) / 400
-    if rng.random() < 0.25 + 0.6 * fade:
-        FLOOR.append((x + rng.uniform(-1, 1), GROUND + 1 + rng.choice((0, 0, 0, 4, 9)),
+for x in range(150, 760, 6):
+    fade = 1 - abs(x - CX) / 320
+    if rng.random() < 0.2 + 0.6 * fade:
+        FLOOR.append((x + rng.uniform(-1, 1), GROUND + 2 + rng.choice((0, 0, 0, 4, 9)),
                       "gdash" if rng.random() < fade else "dim"))
-SHADOW = [(x, GROUND + rng.choice((-1, 0, 1)), "dim")
-          for x in range(250, 520, 3) if rng.random() < 0.7]
-
-TAIL = []
-for i in range(110):
-    s = i / 109
-    width = 13 - 7 * s ** 1.4
-    for o in range(-int(width), int(width) + 1, 3):
-        TAIL.append((s, o + rng.uniform(-0.5, 0.5), width, rng.random()))
 
 
 # --- motion -----------------------------------------------------------------
 
-def ball_state(t):
-    x = keyed(t, [(0, BALL_REST), (0.16, BALL_REST + 4), (0.34, BALL_REST - 18),
-                  (0.44, BALL_REST - 22), (0.62, 812), (0.72, 800),
-                  (0.89, BALL_REST + 10), (1, BALL_REST)])
-    h = 0.0
-    if 0.44 <= t < 0.57:
-        s = (t - 0.44) / 0.13
-        h = 80 * 4 * s * (1 - s)
-    elif 0.57 <= t < 0.65:
-        s = (t - 0.57) / 0.08
-        h = 22 * 4 * s * (1 - s)
-    x += 2.5 * math.sin(2 * math.pi * t * 3) * (1 - bump(t, 0.6, 0.25))
-    return x, GROUND - BALL_R - h
-
-
 def pose(t):
-    bx, by = ball_state(t)
-    lean = keyed(t, [(0, 0), (0.33, -3), (0.44, 12), (0.56, 4), (0.78, 2),
-                     (0.87, 14), (0.95, 3), (1, 0)])
-    leg_angle = keyed(t, [(0, 0), (0.33, 0), (0.38, -16), (0.44, 56), (0.5, 50),
-                          (0.63, 4), (0.79, 6), (0.87, 50), (0.93, 18), (1, 0)])
-    leg_len = keyed(t, [(0, 100), (0.33, 100), (0.38, 82), (0.44, 136), (0.5, 128),
-                        (0.63, 100), (0.79, 98), (0.87, 132), (0.93, 108), (1, 100)])
-    look = math.degrees(math.atan2(by - 140, bx - (500 + lean)))
-    head = max(-18, min(14, 0.45 * (look - 50))) + 2.5 * math.sin(4 * math.pi * t)
-    ears = (12 * bump(t, 0.24, 0.035) - 12 * bump(t, 0.45, 0.05) + 8 * bump(t, 0.7, 0.03),
-            12 * bump(t, 0.27, 0.035) - 12 * bump(t, 0.46, 0.05) + 8 * bump(t, 0.73, 0.03))
-    tail = math.sin(2 * math.pi * t) + 0.6 * bump(t, 0.46, 0.06)
-    return dict(ball=(bx, by), lean=lean, leg_angle=leg_angle, leg_len=leg_len,
-                head=head, look=look, ears=ears, tail=tail)
+    blink = max(bump(t, 0.28, 0.022), bump(t, 0.36, 0.02))
+    return dict(
+        breath=0.012 * math.sin(2 * math.pi * t),
+        tilt=5 * math.sin(2 * math.pi * t) + 4 * bump(t, 0.7, 0.08),
+        look=5 * math.sin(2 * math.pi * (t + 0.15)),
+        open=1 - 0.95 * blink,
+        ear_l=-10 * bump(t, 0.6, 0.025) + 3 * bump(t, 0.66, 0.03),
+        ear_r=14 * bump(t, 0.58, 0.022) - 5 * bump(t, 0.63, 0.03),
+        tail=math.sin(2 * math.pi * t) + 0.5 * math.sin(4 * math.pi * t + 1),
+    )
 
 
 # --- drawing ----------------------------------------------------------------
 
+def tail_width(s, i):
+    """Thick and even along the length, rounded at the tip, with a ragged fur edge."""
+    tip = math.sqrt(max(0.0, 1 - ((s - 0.86) / 0.14) ** 2)) if s > 0.86 else 1.0
+    return (14 - 2 * s) * tip + TAIL_FUZZ[i] * tip
+
+
 def draw_tail(d, sway):
-    """A question-mark tail lying behind the cat; mostly the tip moves."""
-    curve = spline([(272, 352), (214, 356), (166, 344), (140, 312),
-                    (142 + 10 * sway, 274), (164 + 22 * sway, 250 - 4 * abs(sway))],
+    """A fluffy tail lying on the floor and hooking up at the end; the tip flicks."""
+    curve = spline([(548, 360), (600, 366), (648, 360), (680, 336),
+                    (690 + 4 * sway, 304), (680 + 14 * sway, 280 - 2 * abs(sway))],
                    closed=False, steps=12)
     n = len(curve) - 1
-    for s, o, width, r in TAIL:
+    rows = len(TAIL_FUZZ)
+    edge = []
+    for s, o, r in TAIL:
+        i = min(n - 1, int(s * n))
+        row = min(rows - 1, int(s * rows))
+        width = tail_width(s, row)
+        if abs(o) > width:
+            continue
+        (x0, y0), (x1, y1) = curve[i], curve[i + 1]
+        nx, ny = -(y1 - y0), x1 - x0
+        k = math.hypot(nx, ny) or 1
+        nx, ny = nx / k, ny / k
+        x, y = x0 + nx * o, y0 + ny * o
+        # light from the upper left: the side whose normal points up-left is lit
+        lit = 0.55 + 0.45 * (o / max(width, 1)) * (nx * LIGHT[0] + ny * LIGHT[1])
+        ring = 0.85 + 0.15 * math.cos(s * 14)
+        stamp(d, x, y, kind_for((0.2 + 0.6 * lit) * ring + 0.12 * r, r))
+    for row in range(rows):
+        s = row / (rows - 1)
         i = min(n - 1, int(s * n))
         (x0, y0), (x1, y1) = curve[i], curve[i + 1]
         nx, ny = -(y1 - y0), x1 - x0
         k = math.hypot(nx, ny) or 1
-        x, y = x0 + nx / k * o, y0 + ny / k * o
-        lit = 0.5 - 0.5 * (o / width) * (1 if ny < 0 else -1)
-        stripe = 0.55 + 0.45 * math.cos(s * 34)
-        if abs(o) > width - 3:
-            stamp(d, x, y, "dot" if lit > 0.4 else "pix")
-        else:
-            stamp(d, x, y, kind_for(lit * stripe + 0.15 + 0.2 * r, r))
+        width = tail_width(s, row)
+        for side in (-1, 1):
+            edge.append((x0 + nx / k * width * side, y0 + ny / k * width * side))
+    for x, y in edge:
+        stamp(d, x, y, "dot")
+    # loose hairs leaning towards the tip make it read as fur, not a tube
+    for row, side, length, lean in TAIL_HAIRS:
+        s = row / (rows - 1)
+        i = min(n - 1, int(s * n))
+        (x0, y0), (x1, y1) = curve[i], curve[i + 1]
+        tx, ty = x1 - x0, y1 - y0
+        k = math.hypot(tx, ty) or 1
+        tx, ty = tx / k, ty / k
+        nx, ny = -ty * side, tx * side
+        width = tail_width(s, row)
+        hx, hy = nx + tx * lean, ny + ty * lean
+        hk = math.hypot(hx, hy)
+        if s > 0.9:
+            length += 4
+        for j in range(int(length)):
+            stamp(d, x0 + nx * width + hx / hk * j, y0 + ny * width + hy / hk * j,
+                  "pix" if j < length * 0.6 else "dim")
 
 
-def draw_eyes(d, head_move, look):
-    """Bright rim, lit iris and a black slit pupil that follows the ball."""
-    look = math.radians(look)
-    for outline, centre, size in EYES:
-        poly = transform(outline, *head_move)
-        (cx, cy), = transform([centre], *head_move)
-        px = cx + 3.5 * size * math.cos(look)
+def draw_eyes(d, head_move, look, openness):
+    """Lit iris with a black slit pupil that looks around; lids close to a line."""
+    for outline, (ex, ey) in EYES:
+        lid = [(x, ey + (y - ey) * openness + (1 - openness) * 3) for x, y in outline]
+        poly = transform(lid, *head_move)
+        (cx, cy), = transform([(ex, ey + (1 - openness) * 3)], *head_move)
+        d.polygon(poly, fill=BLACK)
+        for x, y in poly:
+            stamp(d, x, y, "dot" if y > cy - 2 or openness < 0.3 else "pix")
+        if openness < 0.3:
+            continue
         mask = Image.new("1", (W, H), 0)
         ImageDraw.Draw(mask).polygon(poly, fill=1)
+        px = cx + look
         x0, y0 = int(min(x for x, _ in poly)), int(min(y for _, y in poly))
         x1, y1 = int(max(x for x, _ in poly)), int(max(y for _, y in poly))
-        for x, y in poly[::2]:
-            stamp(d, x, y, "pix")
-        for y in range(y0 + 1, y1, 2):
-            for x in range(x0 + 1, x1, 2):
-                if not mask.getpixel((x, y)) or abs(x - px) < 2.5 * size:
+        for y in range(y0 + 2, y1 - 1, 2):
+            for x in range(x0 + 2, x1 - 1, 2):
+                if not mask.getpixel((x, y)) or abs(x - px) < 3.2:
                     continue
-                stamp(d, x, y, "pix" if y < cy - 1 and abs(x - px) < 7 * size else "dim")
-        stamp(d, px + 3 * size, cy - 3 * size, "dot")
+                ring = math.hypot((x - px) / 14, (y - cy) / 12)
+                stamp(d, x, y, "green" if ring < 0.7 else "deep")
+                stamp(d, x + 1, y + 1, "green" if ring < 0.5 else "deep")
+        d.ellipse((px + 3, cy - 8, px + 7, cy - 4), fill=WHITE)
+        stamp(d, px - 6, cy + 5, "pix")
 
 
-def draw_ball(d, bx, by):
-    """Lit sphere with yarn bands that roll with it."""
-    spin = -(bx - BALL_REST) / BALL_R
-    c, s = math.cos(spin), math.sin(spin)
-    d.ellipse((bx - BALL_R - 2, by - BALL_R - 2, bx + BALL_R + 2, by + BALL_R + 2), fill=BLACK)
-    for x, y, r in BALL_DOTS:
-        dist = math.hypot(x, y) / BALL_R
-        z = math.sqrt(max(0.0, 1 - dist * dist))
-        lam = max(0.0, -0.5 * x / BALL_R - 0.6 * y / BALL_R + 0.62 * z)
-        band = 0.55 + 0.45 * math.cos((x * c - y * s) * 0.42)
-        if dist > 0.9:
-            kind = "dot" if lam > 0.15 else "dim"
-        else:
-            kind = kind_for(0.15 + 0.85 * lam * band, r)
-        if kind:
-            stamp(d, bx + x, by + y, kind)
+def draw_face(d, head_move):
+    """Solid little nose and a thin mouth line."""
+    nose = transform(NOSE, *head_move)
+    d.polygon(nose, fill=BLACK)
+    mask = Image.new("1", (W, H), 0)
+    ImageDraw.Draw(mask).polygon(nose, fill=1)
+    x0, y0 = int(min(x for x, _ in nose)), int(min(y for _, y in nose))
+    x1, y1 = int(max(x for x, _ in nose)), int(max(y for _, y in nose))
+    for y in range(y0, y1 + 1):
+        for x in range(x0, x1 + 1):
+            if mask.getpixel((x, y)) and (x + y) % 2 == 0:
+                stamp(d, x, y, "pix")
+    for x, y in nose:
+        stamp(d, x, y, "pix")
+    for line in MOUTH:
+        for x, y in transform(line, *head_move):
+            stamp(d, x, y, "pix")
 
 
 def render(t):
@@ -405,36 +453,28 @@ def render(t):
     img.putpalette(PALETTE)
     d = ImageDraw.Draw(img)
     p = pose(t)
-    bx, by = p["ball"]
-    lift = GROUND - BALL_R - by
 
-    for x, y, k in FLOOR + SHADOW:
+    for x, y, k in FLOOR:
         stamp(d, x, y, k)
-    half = int(BALL_R - lift * 0.15)
-    for i in range(-half, half + 1, 3):
-        stamp(d, bx + i, GROUND + 1, "pix" if lift < 6 else "dim")
 
     draw_tail(d, p["tail"])
-    draw_part(d, BODY)
 
-    head_move = (HEAD_PIVOT, p["head"], (p["lean"], 0))
-    draw_part(d, EAR_FAR, (EAR_FAR_PIVOT, -p["ears"][0]), head_move)
-    draw_part(d, EAR_NEAR, (EAR_NEAR_PIVOT, p["ears"][1]), head_move)
+    rise = 1 + p["breath"]
+
+    def breathe(pts):
+        return [(x, GROUND - (GROUND - y) * rise) for x, y in pts]
+
+    draw_part(d, BODY, warp=breathe)
+
+    head_move = (NECK, p["tilt"], (0, -(GROUND - NECK[1]) * p["breath"]))
+    draw_part(d, EAR_L, (EAR_L_PIVOT, p["ear_l"]), head_move)
+    draw_part(d, EAR_R, (EAR_R_PIVOT, p["ear_r"]), head_move)
     draw_part(d, HEAD, head_move)
-    draw_eyes(d, head_move, p["look"])
+    draw_eyes(d, head_move, p["look"], p["open"])
+    draw_face(d, head_move)
     whisk = transform([(x, y) for x, y, _ in WHISKERS], *head_move)
     for (x, y), (_, _, k) in zip(whisk, WHISKERS):
         stamp(d, x, y, k)
-
-    reach = p["leg_len"]
-
-    def squash(pts):
-        return [(x, y * reach / LEG_MAX if y < LEG_MAX - 16 else y - (LEG_MAX - reach))
-                for x, y in pts]
-
-    shoulder = (SHOULDER[0] + p["lean"], SHOULDER[1])
-    draw_part(d, LEG, ((0, 0), -p["leg_angle"], shoulder), warp=squash)
-    draw_ball(d, bx, by)
     return img
 
 
